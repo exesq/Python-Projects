@@ -1,11 +1,9 @@
 import threading
 import tkinter as tk
-
 import cv2 as cv
 from motion_detection import PersonTracker
 from PIL import Image, ImageTk
 from values import EXTRA_HEIGHT, WINDOW_WIDTH
-
 
 class FrameCapture(threading.Thread):
     def __init__(self, camera):
@@ -52,6 +50,11 @@ class FrameProcessor(threading.Thread):
         self.latest_frame_id = 0
         self.error = None
         self.stopped = threading.Event()
+        self.preview_size = None
+
+    def set_preview_size(self, width, height):
+        with self.lock:
+            self.preview_size = width, height
 
     def run(self):
         self.capture.start()
@@ -67,7 +70,9 @@ class FrameProcessor(threading.Thread):
 
                 current = cv.resize(current, (640, 360), interpolation=cv.INTER_AREA)
                 current = cv.flip(current, 1)
-                frame = self.tracker.detect(current)
+                with self.lock:
+                    preview_size = self.preview_size
+                frame = self.tracker.detect(current, preview_size)
                 with self.lock:
                     self.latest_frame = frame
                     self.latest_frame_id += 1
@@ -115,22 +120,24 @@ def run():
         preview = tk.Label(root, bg='black')
         preview.pack(fill=tk.BOTH, expand=True)
         processor = FrameProcessor(camera, tracker)
+        processor.set_preview_size(WINDOW_WIDTH, window_height)
         processor.start()
         last_displayed_frame_id = 0
 
         def show_frame():
             nonlocal last_displayed_frame_id
+            target_width, target_height = preview.winfo_width(), preview.winfo_height()
+            if target_width <= 1 or target_height <= 1:
+                root.after(50, show_frame)
+                return
+            processor.set_preview_size(target_width, target_height)
+
             frame, frame_id, error = processor.latest()
             if error is not None:
                 root.destroy()
                 raise RuntimeError('Could not process the camera frame.') from error
             if frame is None or frame_id == last_displayed_frame_id:
                 root.after(15, show_frame)
-                return
-
-            target_width, target_height = preview.winfo_width(), preview.winfo_height()
-            if target_width <= 1 or target_height <= 1:
-                root.after(50, show_frame)
                 return
 
             height, width = frame.shape[:2]
