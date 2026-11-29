@@ -1,5 +1,4 @@
 import math
-import random
 import time
 from pathlib import Path
 import cv2 as cv
@@ -7,22 +6,31 @@ import mediapipe as mp
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 from ultralytics import YOLO
+from gender_classifier import GenderClassifier
+from gestures import (
+    heart_hands,
+    heart_gesture,
+    peace_gesture,
+    rock_and_roll_gesture,
+    shaka_gesture,
+    shush_gesture,
+    thumbs_up_gesture,
+)
+from overlays import (
+    draw_gesture_overlay,
+    find_overlay_position,
+    visible_frame_bounds,
+)
 from values import (
     BOX_COLORS,
     BOX_THICKNESS,
     FACE_DETECTOR_MODEL_FILE,
-    FEMALE_LABEL,
     GENDER_CLASSIFIER_MODEL_FILE,
-    GENDER_MIN_CONFIDENCE,
-    GENDER_RECHECK_INTERVAL,
     GESTURE_CONFIRMATION_FRAMES,
     GESTURE_OVERLAY_SIZE,
     HAND_LANDMARKER_MODEL_FILE,
-    HEART_DISPLAY_DURATION,
-    HEART_FADE_DURATION,
     HEART_GESTURE_CONFIRMATION_FRAMES,
     HEART_IMAGE_FILE,
-    MALE_LABEL,
     MAX_GESTURE_PEOPLE,
     PEACE_IMAGE_FILE,
     PERSON_LABEL,
@@ -32,6 +40,7 @@ from values import (
     PERSON_LABEL_THICKNESS,
     ROCK_AND_ROLL_IMAGE_FILE,
     SHAKA_IMAGE_FILE,
+    SHAKA_GESTURE_CONFIRMATION_FRAMES,
     SHUSH_IMAGE_FILE,
     TRACK_COLOR_REUSE_IOU,
     TRACK_STATE_MAX_AGE,
@@ -43,6 +52,13 @@ from values import (
 )
 
 class PersonTracker:
+    heart_gesture = staticmethod(heart_gesture)
+    peace_gesture = staticmethod(peace_gesture)
+    rock_and_roll_gesture = staticmethod(rock_and_roll_gesture)
+    shaka_gesture = staticmethod(shaka_gesture)
+    shush_gesture = staticmethod(shush_gesture)
+    thumbs_up_gesture = staticmethod(thumbs_up_gesture)
+
     def __init__(self):
         hand = Path(__file__).with_name(HAND_LANDMARKER_MODEL_FILE)
         if not hand.is_file():
@@ -61,9 +77,7 @@ class PersonTracker:
             raise FileNotFoundError(
                 f'Face detector model not found: {face_model}'
             )
-        self.face_detector = cv.CascadeClassifier(str(face_model))
-        if self.face_detector.empty():
-            raise RuntimeError(f'Could not load face detector model: {face_model}')
+        self.gender_classifier = GenderClassifier(face_model, self.gender_model)
         options = vision.HandLandmarkerOptions(
             base_options=python.BaseOptions(model_asset_path=str(hand)),
             running_mode=vision.RunningMode.VIDEO,
@@ -115,123 +129,6 @@ class PersonTracker:
             )
 
     @staticmethod
-    def heart_gesture(hands):
-        for index, first_hand in enumerate(hands):
-            for second_hand in hands[index + 1:]:
-                left, right = sorted(
-                    (first_hand, second_hand),
-                    key=lambda hand: hand[0].x,
-                )
-                hand_size = sum(
-                    math.hypot(hand[9].x - hand[0].x, hand[9].y - hand[0].y)
-                    for hand in (left, right)
-                ) / 2
-                if hand_size == 0:
-                    continue
-
-                index_gap = math.hypot(
-                    left[8].x - right[8].x,
-                    left[8].y - right[8].y,
-                )
-                thumb_gap = math.hypot(
-                    left[4].x - right[4].x,
-                    left[4].y - right[4].y,
-                )
-                index_y = (left[8].y + right[8].y) / 2
-                thumb_y = (left[4].y + right[4].y) / 2
-                if (
-                    index_gap < hand_size * 0.5
-                    and thumb_gap < hand_size * 0.5
-                    and index_y < thumb_y - hand_size * 0.1
-                ):
-                    return True
-        return False
-
-    @staticmethod
-    def peace_gesture(hand):
-        if len(hand) < 21:
-            return False
-
-        return (
-            hand[12].y < hand[10].y
-            and hand[8].y < hand[6].y
-            and hand[16].y > hand[14].y
-            and hand[20].y > hand[18].y
-        )
-
-    @staticmethod
-    def rock_and_roll_gesture(hand):
-        if len(hand) < 21:
-            return False
-
-        return (
-            hand[8].y < hand[6].y
-            and hand[12].y > hand[10].y
-            and hand[16].y > hand[14].y
-            and hand[20].y < hand[18].y
-        )
-
-    @staticmethod
-    def shaka_gesture(hand):
-        if len(hand) < 21:
-            return False
-
-        hand_size = math.hypot(hand[9].x - hand[0].x, hand[9].y - hand[0].y)
-        thumb_spread = math.hypot(hand[4].x - hand[5].x, hand[4].y - hand[5].y)
-        return (
-            hand_size > 0
-            and thumb_spread > hand_size * 0.5
-            and hand[8].y > hand[6].y
-            and hand[12].y > hand[10].y
-            and hand[16].y > hand[14].y
-            and hand[20].y < hand[18].y
-        )
-
-    @staticmethod
-    def shush_gesture(hand, lip_x=None, lip_y=None, face_height=None):
-        if len(hand) < 21:
-            return False
-
-        finger_up = (
-            hand[8].y < hand[6].y
-            and hand[12].y > hand[10].y
-            and hand[16].y > hand[14].y
-            and hand[20].y > hand[18].y
-        )
-        if not finger_up or lip_x is None or lip_y is None or face_height is None:
-            return False
-
-        return (
-            math.hypot(hand[8].x - lip_x, hand[8].y - lip_y)
-            <= face_height * 0.18
-        )
-
-    @staticmethod
-    def thumbs_up_gesture(hand):
-        if len(hand) < 21:
-            return False
-
-        hand_size = math.hypot(hand[9].x - hand[0].x, hand[9].y - hand[0].y)
-        if hand_size == 0:
-            return False
-
-        thumb_rise = hand[2].y - hand[4].y
-        return (
-            thumb_rise > 0
-            and abs(hand[4].x - hand[2].x) <= thumb_rise * 0.35
-            and hand[4].y < hand[0].y
-            and math.hypot(hand[4].x - hand[0].x, hand[4].y - hand[0].y)
-            > math.hypot(hand[3].x - hand[0].x, hand[3].y - hand[0].y)
-            and math.hypot(hand[4].x - hand[5].x, hand[4].y - hand[5].y)
-            > hand_size * 0.5
-            and all(
-                math.hypot(hand[tip].x - hand[0].x, hand[tip].y - hand[0].y)
-                < math.hypot(hand[pip].x - hand[0].x, hand[pip].y - hand[0].y)
-                for tip, pip in ((8, 6), (12, 10), (16, 14), (20, 18))
-            )
-        )
-
-    @staticmethod
     def _gesture_confirmation_count(detected, previous_count):
         return (
             min(previous_count + 1, GESTURE_CONFIRMATION_FRAMES)
@@ -262,214 +159,19 @@ class PersonTracker:
                 )
         return min(matches)[2] if matches else None
 
-    @staticmethod
-    def _draw_gesture_overlay(frame, image, position, display_started):
-        if display_started is None or position is None:
-            return display_started
-
-        elapsed = time.monotonic() - display_started
-        if elapsed >= HEART_DISPLAY_DURATION:
-            return None
-
-        overlay_size = min(GESTURE_OVERLAY_SIZE, frame.shape[1], frame.shape[0])
-        overlay = cv.resize(
-            image, (overlay_size, overlay_size), interpolation=cv.INTER_AREA
-        )
-        center_x, center_y = position
-        x = max(0, min(center_x - overlay_size // 2, frame.shape[1] - overlay_size))
-        y = max(0, min(center_y - overlay_size // 2, frame.shape[0] - overlay_size))
-        alpha = min(1.0, (HEART_DISPLAY_DURATION - elapsed) / HEART_FADE_DURATION)
-        region = frame[y:y + overlay_size, x:x + overlay_size]
-        cv.addWeighted(overlay, alpha, region, 1 - alpha, 0, region)
-        return display_started
-
-    @staticmethod
-    def _visible_frame_bounds(frame, display_size):
-        frame_height, frame_width = frame.shape[:2]
-        if display_size is None:
-            return 0, 0, frame_width, frame_height
-
-        display_width, display_height = display_size
-        scale = max(display_width / frame_width, display_height / frame_height)
-        resized_width = int(frame_width * scale)
-        resized_height = int(frame_height * scale)
-        left = (resized_width - display_width) // 2
-        top = (resized_height - display_height) // 2
-        return (
-            left / scale,
-            top / scale,
-            (left + display_width) / scale,
-            (top + display_height) / scale,
-        )
-
-    @staticmethod
-    def _find_overlay_position(
-        frame,
-        blocked_rectangles,
-        occupied_rectangles,
-        visible_bounds,
-        current_position=None,
-    ):
-        overlay_size = min(GESTURE_OVERLAY_SIZE, frame.shape[1], frame.shape[0])
-        visible_left, visible_top, visible_right, visible_bottom = visible_bounds
-
-        def is_free(left, top, check_blocked=True):
-            if not (
-                min_left <= left <= max_left and min_top <= top <= max_top
-            ):
-                return False
-
-            rectangle = (
-                left,
-                top,
-                left + overlay_size,
-                top + overlay_size,
-            )
-            margin = 8
-            expanded_rectangle = (
-                rectangle[0] - margin,
-                rectangle[1] - margin,
-                rectangle[2] + margin,
-                rectangle[3] + margin,
-            )
-            blocked = (
-                blocked_rectangles + occupied_rectangles
-                if check_blocked
-                else occupied_rectangles
-            )
-            for blocked_left, blocked_top, blocked_right, blocked_bottom in blocked:
-                if not (
-                    expanded_rectangle[2] <= blocked_left
-                    or expanded_rectangle[0] >= blocked_right
-                    or expanded_rectangle[3] <= blocked_top
-                    or expanded_rectangle[1] >= blocked_bottom
-                ):
-                    return False
-            return True
-
-        min_left = math.ceil(visible_left)
-        min_top = math.ceil(visible_top)
-        max_left = min(
-            frame.shape[1] - overlay_size,
-            math.floor(visible_right - overlay_size),
-        )
-        max_top = min(
-            frame.shape[0] - overlay_size,
-            math.floor(visible_bottom - overlay_size),
-        )
-        if min_left > max_left or min_top > max_top:
-            return None
-
-        if current_position is not None:
-            left = current_position[0] - overlay_size // 2
-            top = current_position[1] - overlay_size // 2
-            if is_free(left, top, check_blocked=False):
-                occupied_rectangles.append(
-                    (left, top, left + overlay_size, top + overlay_size)
-                )
-                return current_position
-
-        for _ in range(100):
-            left = random.randint(min_left, max_left)
-            top = random.randint(min_top, max_top)
-            if is_free(left, top):
-                occupied_rectangles.append(
-                    (left, top, left + overlay_size, top + overlay_size)
-                )
-                return left + overlay_size // 2, top + overlay_size // 2
-
-        for top in range(min_top, max_top + 1, overlay_size // 2):
-            for left in range(min_left, max_left + 1, overlay_size // 2):
-                if is_free(left, top):
-                    occupied_rectangles.append(
-                        (left, top, left + overlay_size, top + overlay_size)
-                    )
-                    return left + overlay_size // 2, top + overlay_size // 2
-        return None
-
     def _find_face(self, frame, bounds):
-        x1, y1, x2, y2 = bounds
-        person_crop = frame[y1:y2, x1:x2]
-        if person_crop.size == 0:
-            return None
-
-        gray_crop = cv.cvtColor(person_crop, cv.COLOR_BGR2GRAY)
-        faces = self.face_detector.detectMultiScale(
-            gray_crop,
-            scaleFactor=1.1,
-            minNeighbors=5,
-            minSize=(30, 30),
-        )
-        if len(faces) == 0:
-            return None
-
-        return max(faces, key=lambda face: face[2] * face[3])
+        return self.gender_classifier.find_face(frame, bounds)
 
     def _classify_gender(self, frame, bounds):
-        face = self._find_face(frame, bounds)
-        if face is None:
-            return None
-
-        face_x, face_y, face_width, face_height = face
-        x1, y1, x2, y2 = bounds
-        person_crop = frame[y1:y2, x1:x2]
-        face_crop = person_crop[
-            face_y:face_y + face_height,
-            face_x:face_x + face_width,
-        ]
-        prediction = self.gender_model.predict(
-            face_crop, imgsz=224, verbose=False
-        )[0]
-        if prediction.probs.top1conf.item() < GENDER_MIN_CONFIDENCE:
-            return None
-
-        gender = prediction.names[prediction.probs.top1].lower()
-        return {'male': MALE_LABEL, 'female': FEMALE_LABEL}.get(gender)
+        return self.gender_classifier.classify(frame, bounds)
 
     def _update_gender_labels(self, frame, people):
-        current_person_keys = {person[1] for person in people}
-        self.gender_labels = {
-            key: state
-            for key, state in self.gender_labels.items()
-            if self.frame_number - state[2] <= TRACK_STATE_MAX_AGE
-        }
-
-        for _, person_key, bounds in people:
-            cached = self.gender_labels.get(person_key)
-            if cached is None:
-                match = max(
-                    (
-                        (self.box_iou(bounds, state[3]), key, state)
-                        for key, state in self.gender_labels.items()
-                        if key not in current_person_keys
-                        and key[0] == person_key[0]
-                    ),
-                    key=lambda candidate: candidate[0],
-                    default=None,
-                )
-                if match is not None and match[0] > TRACK_COLOR_REUSE_IOU:
-                    _, previous_key, cached = match
-                    del self.gender_labels[previous_key]
-
-            if cached is None:
-                label = None
-                last_checked = self.frame_number - GENDER_RECHECK_INTERVAL
-            else:
-                label, last_checked = cached[:2]
-
-            if (
-                label is None
-                and self.frame_number - last_checked >= GENDER_RECHECK_INTERVAL
-            ):
-                label = self._classify_gender(frame, bounds)
-                last_checked = self.frame_number
-
-            self.gender_labels[person_key] = (
-                label,
-                last_checked,
-                self.frame_number,
-                bounds,
-            )
+        self.gender_labels = self.gender_classifier.update_labels(
+            frame,
+            people,
+            self.frame_number,
+            self.gender_labels,
+        )
 
     @staticmethod
     def box_iou(first, second):
@@ -527,7 +229,7 @@ class PersonTracker:
 
         hands = hand_result.hand_landmarks
         frame_height, frame_width = frame.shape[:2]
-        visible_bounds = self._visible_frame_bounds(frame, display_size)
+        visible_bounds = visible_frame_bounds(frame, display_size)
         hands_by_person = {person[1]: [] for person in people}
         for hand in hands:
             if len(hand) < 21:
@@ -625,36 +327,26 @@ class PersonTracker:
                     )
                 )
 
-        heart_blocked_rectangles = blocked_rectangles + [
-            bounds for _, class_id, bounds in detections if class_id == 0
-        ]
-        for state_key, (active, started, position) in tuple(
-            self.gesture_states.items()
-        ):
-            if started is not None:
-                gesture_blocked_rectangles = (
-                    heart_blocked_rectangles
-                    if state_key[1] == 'heart'
-                    else blocked_rectangles
+        overlay_size = min(GESTURE_OVERLAY_SIZE, frame_width, frame_height)
+        for _, started, position in self.gesture_states.values():
+            if started is not None and position is not None:
+                left = position[0] - overlay_size // 2
+                top = position[1] - overlay_size // 2
+                occupied_overlay_rectangles.append(
+                    (left, top, left + overlay_size, top + overlay_size)
                 )
-                position = self._find_overlay_position(
-                    annotated_frame,
-                    gesture_blocked_rectangles,
-                    occupied_overlay_rectangles,
-                    visible_bounds,
-                    position,
-                )
-                self.gesture_states[state_key] = (active, started, position)
 
         for _, person_key, person_bounds in people:
             person_hands = hands_by_person[person_key]
-            heart_detected = self.heart_gesture(person_hands)
-            heart_position = None
+            heart_pair = heart_hands(person_hands)
+            heart_detected = heart_pair is not None
             if heart_detected:
-                left, right = sorted(
-                    person_hands[:2],
-                    key=lambda hand: hand[0].x,
-                )
+                shaka_state_key = person_key, 'shaka'
+                self.gesture_states.pop(shaka_state_key, None)
+                self.gesture_confirmation_frames.pop(shaka_state_key, None)
+            heart_position = None
+            if heart_pair is not None:
+                left, right = heart_pair
                 heart_position = (
                     int(
                         (left[4].x + right[4].x + left[8].x + right[8].x)
@@ -669,7 +361,7 @@ class PersonTracker:
                 )
 
             peace_hand = next(
-                (hand for hand in person_hands if self.peace_gesture(hand)),
+                (hand for hand in person_hands if peace_gesture(hand)),
                 None,
             )
             peace_detected = peace_hand is not None
@@ -681,7 +373,7 @@ class PersonTracker:
                 )
 
             rock_and_roll_hand = next(
-                (hand for hand in person_hands if self.rock_and_roll_gesture(hand)),
+                (hand for hand in person_hands if rock_and_roll_gesture(hand)),
                 None,
             )
             rock_and_roll_position = None
@@ -700,7 +392,10 @@ class PersonTracker:
                 )
 
             shaka_hand = next(
-                (hand for hand in person_hands if self.shaka_gesture(hand)),
+                (
+                    hand for hand in person_hands
+                    if not heart_detected and shaka_gesture(hand)
+                ),
                 None,
             )
             shaka_position = None
@@ -722,7 +417,7 @@ class PersonTracker:
                     (
                         hand
                         for hand in person_hands
-                        if self.shush_gesture(
+                        if shush_gesture(
                             hand,
                             lip_x,
                             lip_y,
@@ -738,7 +433,7 @@ class PersonTracker:
                 )
 
             thumbs_up_hand = next(
-                (hand for hand in person_hands if self.thumbs_up_gesture(hand)),
+                (hand for hand in person_hands if thumbs_up_gesture(hand)),
                 None,
             )
             thumbs_up_position = None
@@ -747,6 +442,16 @@ class PersonTracker:
                     int((thumbs_up_hand[4].x + thumbs_up_hand[2].x) * frame_width / 2),
                     int((thumbs_up_hand[4].y + thumbs_up_hand[2].y) * frame_height / 2),
                 )
+                thumbs_up_blocked_rectangles = blocked_rectangles + [
+                    (
+                        int(min(point.x for point in thumbs_up_hand) * frame_width),
+                        int(min(point.y for point in thumbs_up_hand) * frame_height),
+                        int(max(point.x for point in thumbs_up_hand) * frame_width),
+                        int(max(point.y for point in thumbs_up_hand) * frame_height),
+                    )
+                ]
+            else:
+                thumbs_up_blocked_rectangles = blocked_rectangles
 
             for name, image, detected, position in (
                 ('heart', self.heart_image, heart_detected, heart_position),
@@ -782,17 +487,19 @@ class PersonTracker:
                 required_frames = (
                     HEART_GESTURE_CONFIRMATION_FRAMES
                     if name == 'heart'
+                    else SHAKA_GESTURE_CONFIRMATION_FRAMES
+                    if name == 'shaka'
                     else GESTURE_CONFIRMATION_FRAMES
                 )
                 confirmed = confirmation_frames >= required_frames
                 if confirmed:
                     if not active:
                         started = time.monotonic()
-                        display_position = self._find_overlay_position(
+                        display_position = find_overlay_position(
                             annotated_frame,
                             (
-                                heart_blocked_rectangles
-                                if name == 'heart'
+                                thumbs_up_blocked_rectangles
+                                if name == 'thumbs_up'
                                 else blocked_rectangles
                             ),
                             occupied_overlay_rectangles,
@@ -801,7 +508,7 @@ class PersonTracker:
                 active = confirmed
 
                 if started is not None:
-                    started = self._draw_gesture_overlay(
+                    started = draw_gesture_overlay(
                         annotated_frame,
                         image,
                         display_position,
